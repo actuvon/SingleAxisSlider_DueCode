@@ -58,29 +58,36 @@ The firmware uses three hardware timers with different priorities:
 
 Custom command-line interface system with dynamic command registration:
 
-**Initialization**:
+**Initialization** (Modern API):
 ```cpp
-SerialConsole* console = new SerialConsole(
-  numCommands,  // Max command count
-  lineLength,   // Max line length
-  cmdLength,    // Max command name length
-  argLength,    // Max argument length
-  maxArgs,      // Max arguments per command
-  scanPeriod    // Scan interval in ms
+SerialConsole console(
+  ([]() {
+    SerialConsoleConfig cfg = PuttyMode();
+    cfg.scanPeriod_ms = 100;
+    return cfg;
+  })()
 );
 ```
 
-**Command Registration**:
+**Command Registration** (Modern API):
 ```cpp
-strcpy(console->Triggers[0], "commandname");
-console->Functions[0] = my_function;
-console->HelpMsg[0] = "Help text for command";
+console.AddCommand("commandname", my_function, "Help text for command");
 ```
 
-**Command Function Access**:
+**Command Function Implementation**:
 ```cpp
 void my_function() {
-  // Access arguments via console->Arguments[0], Arguments[1], etc.
+  // Check argument count (ArgCount includes the command name)
+  if(console.ArgCount < 3) {
+    Serial.println("Error: requires 2 arguments");
+    return;
+  }
+
+  // Access arguments via console.Arguments[1], console.Arguments[2], etc.
+  // NOTE: Arguments[0] is the command name itself
+  // NOTE: Use Arguments[] directly, NOT GetArg()
+  uint32_t param1 = (uint32_t)atol(console.Arguments[1]);
+  int32_t param2 = (int32_t)atol(console.Arguments[2]);
 }
 ```
 
