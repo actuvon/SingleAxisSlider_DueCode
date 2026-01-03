@@ -11,35 +11,33 @@
 
 // Forward declarations for functions defined in main.cpp
 void Setup_Timer_StepperScheduler();
-void printStepJournal();
-void clearStepJournal();
 
 // Helper function to parse optional velocity and acceleration parameters
 // Returns true if successful, false if there was an error
 bool parseVelAccelParams(double& velocity_mm_s, double& accel_mm_s2) {
   // Parse optional velocity parameter (default to max velocity)
-  velocity_mm_s = Axis1._maxVelocity_mm_s;
+  velocity_mm_s = Axis1.getMaxVelocity_mm_s();
   if(console.ArgCount >= 3){
     velocity_mm_s = atof(console.Arguments[2]);
     if(velocity_mm_s <= 0) velocity_mm_s = 0 - velocity_mm_s;
-    if(velocity_mm_s > Axis1._maxVelocity_mm_s){
+    if(velocity_mm_s > Axis1.getMaxVelocity_mm_s()){
       Serial.print("Warning: velocity clamped to max (");
-      Serial.print(Axis1._maxVelocity_mm_s);
+      Serial.print(Axis1.getMaxVelocity_mm_s());
       Serial.println(" mm/s)");
-      velocity_mm_s = Axis1._maxVelocity_mm_s;
+      velocity_mm_s = Axis1.getMaxVelocity_mm_s();
     }
   }
 
   // Parse optional acceleration parameter (default to max acceleration)
-  accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
+  accel_mm_s2 = Axis1.getMaxAcceleration_mm_s2();
   if(console.ArgCount >= 4){
     accel_mm_s2 = atof(console.Arguments[3]);
     if(accel_mm_s2 <= 0) accel_mm_s2 = 0 - accel_mm_s2;
-    if(accel_mm_s2 > Axis1._maxAcceleration_mm_s2){
+    if(accel_mm_s2 > Axis1.getMaxAcceleration_mm_s2()){
       Serial.print("Warning: acceleration clamped to max (");
-      Serial.print(Axis1._maxAcceleration_mm_s2);
+      Serial.print(Axis1.getMaxAcceleration_mm_s2());
       Serial.println(" mm/s^2)");
-      accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
+      accel_mm_s2 = Axis1.getMaxAcceleration_mm_s2();
     }
   }
 
@@ -62,7 +60,7 @@ void cmd_SetHome(){
 }
 
 void cmd_Pos(){
-  double position_mm = (double)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
+  double position_mm = (double)Axis1.Position_steps / Axis1.getStepsPerDisp_un_mm();
   Serial.print("Position: ");
   Serial.print(position_mm);
   Serial.print(" mm (");
@@ -88,7 +86,7 @@ void cmd_MoveRel(){
   Serial.print("Moving ");
   Serial.print(distance_mm);
   Serial.print(" mm (");
-  Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
+  Serial.print(distance_mm * Axis1.getStepsPerDisp_un_mm());
   Serial.print(" steps) @ ");
   Serial.print(velocity_mm_s);
   Serial.print(" mm/s, ");
@@ -112,7 +110,7 @@ void cmd_MoveAbs(){
   double target_position_mm = atof(console.Arguments[1]);
 
   // Calculate current position in mm
-  double current_position_mm = (double)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
+  double current_position_mm = (double)Axis1.Position_steps / Axis1.getStepsPerDisp_un_mm();
 
   // Calculate the relative distance needed
   double distance_mm = target_position_mm - current_position_mm;
@@ -128,7 +126,7 @@ void cmd_MoveAbs(){
     Serial.print("Moving to ");
     Serial.print(target_position_mm);
     Serial.print(" mm (");
-    Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
+    Serial.print(distance_mm * Axis1.getStepsPerDisp_un_mm());
     Serial.print(" steps) @ ");
     Serial.print(velocity_mm_s);
     Serial.print(" mm/s, ");
@@ -172,7 +170,7 @@ void cmd_SetMicrostepping(){
     Serial.println("Usage: setMicrostep <denominator>");
     Serial.println("Valid values: 1, 2, 4, 8, 16, 32");
     Serial.print("Current microstepping: 1/");
-    Serial.println(Axis1._microStepMultiplier_un_n);
+    Serial.println(Axis1.getMicroStepMultiplier());
     return;
   }
 
@@ -191,7 +189,7 @@ void cmd_SetMicrostepping(){
   Serial.print("Microstepping set to 1/");
   Serial.println(denominator);
   Serial.print("Steps per mm: ");
-  Serial.println(Axis1.StepsPerDisp_un_mm);
+  Serial.println(Axis1.getStepsPerDisp_un_mm());
 }
 
 void cmd_SetMaxVelocity(){
@@ -199,7 +197,7 @@ void cmd_SetMaxVelocity(){
     Serial.println("Error: requires 1 argument (max velocity in mm/s)");
     Serial.println("Usage: setMaxVel <velocity_mm_s>");
     Serial.print("Current max velocity: ");
-    Serial.print(Axis1._maxVelocity_mm_s);
+    Serial.print(Axis1.getMaxVelocity_mm_s());
     Serial.println(" mm/s");
     return;
   }
@@ -211,14 +209,13 @@ void cmd_SetMaxVelocity(){
     return;
   }
 
-  Axis1._maxVelocity_mm_s = velocity_mm_s;
-  Axis1.updateDerivedKinematics();
+  Axis1.setMaxVelocity_mm_s(velocity_mm_s);
 
   Serial.print("Max velocity set to ");
   Serial.print(velocity_mm_s);
   Serial.println(" mm/s");
   Serial.print("Max velocity (units/s): ");
-  Serial.println(Axis1._maxVelocity_un_s);
+  Serial.println(Axis1.getMaxVelocity_un_s());
 }
 
 void cmd_SetMaxAcceleration(){
@@ -226,7 +223,7 @@ void cmd_SetMaxAcceleration(){
     Serial.println("Error: requires 1 argument (max acceleration in mm/s^2)");
     Serial.println("Usage: setMaxAccel <accel_mm_s2>");
     Serial.print("Current max acceleration: ");
-    Serial.print(Axis1._maxAcceleration_mm_s2);
+    Serial.print(Axis1.getMaxAcceleration_mm_s2());
     Serial.println(" mm/s^2");
     return;
   }
@@ -238,7 +235,7 @@ void cmd_SetMaxAcceleration(){
     return;
   }
 
-  Axis1._maxAcceleration_mm_s2 = accel_mm_s2;
+  Axis1.setMaxAcceleration_mm_s2(accel_mm_s2);
 
   Serial.print("Max acceleration set to ");
   Serial.print(accel_mm_s2);
@@ -261,8 +258,8 @@ void RegisterCommands(){
   console.AddCommand("seg", cmd_Seg, "Schedule a motion segement directly.\nUseage: seg <steps> <init un/s> <final un/s> <acc un/s^2> <dir>");
   console.AddCommand("go", Setup_Timer_StepperScheduler);
   console.AddCommand("pb", cmd_PrintBuff, "Print buffer");
-  console.AddCommand("sj", printStepJournal, "Print step journal");
-  console.AddCommand("cj", clearStepJournal, "Clear step journal");
+  console.AddCommand("sj", []() { Axis1.printStepJournal(); }, "Print step journal");
+  console.AddCommand("cj", []() { Axis1.clearStepJournal(); }, "Clear step journal");
 
   console.AddCommand("setMicrostep", cmd_SetMicrostepping, "Set microstepping denominator (1, 2, 4, 8, 16, 32). Usage: setMicrostep <denominator>");
   console.AddCommand("setMaxVel", cmd_SetMaxVelocity, "Set maximum velocity in mm/s. Usage: setMaxVel <velocity_mm_s>");
