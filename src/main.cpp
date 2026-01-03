@@ -16,7 +16,6 @@
 #include <SerialConsole.h>
 
 // Forward declarations
-void M1_Setup();
 void Setup_Timer_StepperScheduler();
 void Setup_Timer_KernelScheduler();
 void Setup_Timer_FastMicros();
@@ -75,11 +74,11 @@ SerialConsole console(
 
 // No direction changes allowed inside a single motion segment
 struct MotionSegment {
-    int8_t direction = 0;            // positive towards the flange, negative towards the motor
+    int8_t direction = 0;            // positive towards the motor, negative towards the flange
     uint32_t steps = 0;              // Number of steps in the segment
     int32_t initialVelocity_un_s = 0;// Start at this velocity
-    int32_t targetVelocity_un_s = 0; // Try to get to this velocity (microsteps per second) and stay there. Positive towards the flange.
-    int32_t accel_un_s2 = 0;         // Acceleration rate to work towards (in units of microsteps per second squared). Positive towards the flange.
+    int32_t targetVelocity_un_s = 0; // Try to get to this velocity (microsteps per second) and stay there. Positive towards the motor.
+    int32_t accel_un_s2 = 0;         // Acceleration rate to work towards (in units of microsteps per second squared). Positive towards the motor.
 };
 
 #define STEPS_PER_ENTRY 20
@@ -121,7 +120,7 @@ void clearStepJournal(){
       StepJournal[i][j].stepTime = 0;
     }
   }
-  segCount = 0;
+  segCount = -1;
   stepCount = 0;
 }
 
@@ -133,7 +132,7 @@ TODO:
 */
 struct Axis {
   int Position_steps = 0; // Our position in step units - assuming that we NEVER change our microstepping settings during runtime
-  volatile int8_t Dir_logical = 0; // Current motor direction (logical) : 1 goes towards the flange and -1 goes towards the motor
+  volatile int8_t Dir_logical = 0; // Current motor direction (logical) : 1 goes towards the motor and -1 goes towards the flange
 
   bool Stopped = true; // Indicate whether we are moving or stopped
   bool ActiveHoldWhenStopped = false; // When set to true, the motor will actively hold its position when stopped.
@@ -212,16 +211,16 @@ struct Axis {
   bool ScheduleMotionSegment(uint32_t steps, int32_t initialVelocity_un_s, int32_t targetVelocity_un_s, int32_t accel_un_s2, int8_t direction) {
     if(steps == 0) return false;
 
-    Serial.print("Scheduling ");
-    if(direction < 0) Serial.print("-");
-    Serial.print(steps);
-    Serial.print(" steps at initial velocity ");
-    Serial.print(initialVelocity_un_s);
-    Serial.print(" un/s and target velocity ");
-    Serial.print(targetVelocity_un_s);
-    Serial.print(" un/s and acceleration ");
-    Serial.print(accel_un_s2);
-    Serial.println(" un/s^2");
+    // Serial.print("Scheduling ");
+    // if(direction < 0) Serial.print("-");
+    // Serial.print(steps);
+    // Serial.print(" steps at initial velocity ");
+    // Serial.print(initialVelocity_un_s);
+    // Serial.print(" un/s and target velocity ");
+    // Serial.print(targetVelocity_un_s);
+    // Serial.print(" un/s and acceleration ");
+    // Serial.print(accel_un_s2);
+    // Serial.println(" un/s^2");
 
     noInterrupts();
     // Check if buffer is full
@@ -306,7 +305,7 @@ struct Axis {
   }
 
   /* DRV8825 Stepper Driver Controls (Pin state variables) */
-  bool DRV_Dir = 1; // DIR 1 goes towards the flange bearing and DIR 0 goes towards the motor
+  bool DRV_Dir = 1; // DIR 1 goes towards the motor and DIR 0 goes towards the flange bearing
   bool DRV_NEn = 1; // 0 to enable, 1 to disable
   bool DRV_NSleep = 0; // 0 to sleep, 1 to wake
   bool DRV_NReset = 1; // 0 to reset, 1 for normal operation
@@ -367,20 +366,21 @@ struct Axis {
   }
   inline bool getDRV_M2(){ return DRV_M2; }
 
-  // Convenience method to set microstepping mode: 0=full, 1=1/2, 2=1/4, 3=1/8, 4=1/16, 5,6,7=1/32
-  inline void setMicrosteppingMode(uint8_t mode){
+  // Set microstepping by denominator: 1=full, 2=1/2, 4=1/4, 8=1/8, 16=1/16, 32=1/32
+  inline void setMicrosteppingMode(uint8_t denominator){
+    uint8_t mode = 0;
+    if(denominator == 1) mode = 0;
+    else if(denominator == 2) mode = 1;
+    else if(denominator == 4) mode = 2;
+    else if(denominator == 8) mode = 3;
+    else if(denominator == 16) mode = 4;
+    else mode = 5; // 32 or anything else
+
     setDRV_M0(mode & 0b001);
     setDRV_M1(mode & 0b010);
     setDRV_M2(mode & 0b100);
 
-    // Update microstepping multiplier based on mode
-    // Mode 0=1x, 1=2x, 2=4x, 3=8x, 4=16x, 5/6/7=32x
-    if(mode == 0) _microStepMultiplier_un_n = 1;
-    else if(mode == 1) _microStepMultiplier_un_n = 2;
-    else if(mode == 2) _microStepMultiplier_un_n = 4;
-    else if(mode == 3) _microStepMultiplier_un_n = 8;
-    else if(mode == 4) _microStepMultiplier_un_n = 16;
-    else _microStepMultiplier_un_n = 32;
+    _microStepMultiplier_un_n = denominator;
 
     // Recalculate derived kinematics with new microstepping
     updateDerivedKinematics();
@@ -408,24 +408,46 @@ struct Axis {
     // Set flag for ISR to zero out remaining steps in current segment
     stopAllFlag = true;
   }
+
+  // Initialize hardware pins and configure driver
+  void begin() {
+    pinMode(PIN_M1_NSLEEP, OUTPUT);
+    pinMode(PIN_M1_NEN, OUTPUT);
+    pinMode(PIN_M1_NRESET, OUTPUT);
+    pinMode(PIN_M1_M0, OUTPUT);
+    pinMode(PIN_M1_M1, OUTPUT);
+    pinMode(PIN_M1_M2, OUTPUT);
+    pinMode(PIN_M1_STEP, OUTPUT);
+    pinMode(PIN_M1_DIR, OUTPUT);
+
+    setDRV_NSleep(HIGH);
+    setDRV_NEn(LOW);
+    setDRV_NReset(HIGH);
+
+    setMicrosteppingMode(_microStepMultiplier_un_n);
+
+    setDRV_Dir(DRV_Dir);
+    digitalWrite(PIN_M1_STEP, LOW);
+    delay(1);
+  }
 };
 
 // Instantiate Axis1 with kinematic parameters:
-// maxVel=10 mm/s, minVel=0.01 mm/s, maxAccel=10 mm/s^2
-// dispPerRev=8mm, fullStepsPerRev=200, microstepping=32
-Axis Axis1(10.0f, 0.01f, 10.0f, 8.0f, 200.0f, 32);
+// maxVel=80 mm/s, minVel=0.01 mm/s, maxAccel=150 mm/s^2
+// dispPerRev=8mm, fullStepsPerRev=200, microstepping=16
+Axis Axis1(80.0f, 0.01f, 150.0f, 8.0f, 200.0f, 8);
 
 void setup() {
   Serial.begin(115200);
   delay(10);
   Serial.println("Serial online");
 
-  //Setup_Timer_StepperScheduler(); // you can comment this out and use the "go" command instead if you want to queue some commands then inspect the buffer
+  Setup_Timer_StepperScheduler(); // you can comment this out and use the "go" command instead if you want to queue some commands then inspect the buffer
   //Setup_Timer_KernelScheduler(); // we are using a non-deterministic millis() timer for now, which is built-in to the SerialConsole object
 
   pinMode(LED_BUILTIN, OUTPUT);
 
-  M1_Setup();
+  Axis1.begin();
 
   console.AddCommand("setHome", cmd_SetHome, "Set the step count to zero at the current location.");
   console.AddCommand("pos", cmd_Pos, "Print current position in mm and steps");
@@ -453,28 +475,6 @@ void cmd_Seg(){
   int8_t dir = (int8_t)atol(console.Arguments[5]);
 
   Axis1.ScheduleMotionSegment(steps, v0, vf, acc, dir);
-}
-
-void M1_Setup(){
-  pinMode(PIN_M1_NSLEEP, OUTPUT);
-  pinMode(PIN_M1_NEN, OUTPUT);
-  pinMode(PIN_M1_NRESET, OUTPUT);
-  pinMode(PIN_M1_M0, OUTPUT);
-  pinMode(PIN_M1_M1, OUTPUT);
-  pinMode(PIN_M1_M2, OUTPUT);
-  pinMode(PIN_M1_STEP, OUTPUT);
-  pinMode(PIN_M1_DIR, OUTPUT);
-
-  digitalWrite(PIN_M1_NSLEEP, HIGH);
-  digitalWrite(PIN_M1_NEN, LOW);
-  digitalWrite(PIN_M1_NRESET, HIGH);
-  digitalWrite(PIN_M1_M0, HIGH);
-  digitalWrite(PIN_M1_M1, HIGH);
-  digitalWrite(PIN_M1_M2, HIGH);
-  digitalWrite(PIN_M1_DIR, HIGH);  // Initialize to match DRV_Dir = 1
-
-  digitalWrite(PIN_M1_STEP, LOW);
-  delay(1);
 }
 
 void cmd_SetHome(){
@@ -548,7 +548,7 @@ void cmd_MoveRel(){
   Serial.print(accel_mm_s2);
   Serial.println(" mm/s^2");
 
-  Axis1.printBuff();
+  //Axis1.printBuff();
   
   if(!success) {
     Serial.println("Error: motion buffer full");
@@ -777,32 +777,36 @@ void ISR_STEP() {
   /****** Kinematic calculations to determine the idle time for the current step, and wait. ******/
   if (stepPhase == 3){
     if(!waitFlag){
-      // Preemptively setting the ISR return time to the minimum step period gives us enough time to perform the calculation.
+      // Preemptively setting the ISR return time based on our current velocity.
       // Later, we will change this to the result of the calculation.
-      ISR_STEP_THRESHOLD = ISR_STEP_1us * (Axis1._minStepPeriod_us - DRV_MIN_PULSE_TIME_US);
+      ISR_STEP_THRESHOLD = ISR_STEP_1us * Axis1._minStepPeriod_us; // We should make sure we have at least enough time for the velocity calc.
+      currentVelocity_un_s = ( (abs(currentVelocity_un_s) < Axis1._minVelocity_un_s) ? Axis1._minVelocity_un_s : abs(currentVelocity_un_s) ) * Axis1.Dir_logical;
+      ISR_STEP_THRESHOLD = ISR_STEP_1us * ((1000000.0f / abs(currentVelocity_un_s)) - DRV_MIN_PULSE_TIME_US);
       waitFlag = true;
 
       double targetMicros = 0;
       uint32_t microsUntilNextStep = 0;
-      double sqrtt = 0;
 
       /* This is based off the whole s = v0*t + 1/2*a*t^2 thing; solving it with the quadratic formula to determine step time. */
-      double determinate = currentVelocity_un_s * currentVelocity_un_s + 2 * accel_un_s2 * (double)Axis1.Dir_logical;
+      double discriminant = currentVelocity_un_s * currentVelocity_un_s + 2 * accel_un_s2 * (double)Axis1.Dir_logical;
 
-      /* If the determinate is negative, that means we have slowed down too quickly,
+      double oldVelocity_un_s = currentVelocity_un_s;
+
+      /* If the discriminant is negative, that means we have slowed down too quickly,
         and should finish the segment at minimum speed. */
-      if (determinate < 0){
+      if (discriminant < 0){
         microsUntilNextStep = Axis1._maxStepPeriod_us;
         currentVelocity_un_s = (double)Axis1.Dir_logical * Axis1._minVelocity_un_s;
         errorAccumulator_us = 0;
       }
       else {        
-        if(accel_un_s2 != 0){
-          //sqrtt = 
-          
-          /* The ± sign to solve the quadratic follows the current step direction */
-          targetMicros = 1000000.0f * (sqrt(determinate) * (double)Axis1.Dir_logical - currentVelocity_un_s) / accel_un_s2;
-          currentVelocity_un_s = (double)Axis1.Dir_logical * 1000000.0f / targetMicros;
+        if(accel_un_s2 != 0){          
+          /* WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING */
+          // WARNING: The square root function here can take longer than the amount of time that we actually have to play here, which can screw everything up at high speeds.
+          currentVelocity_un_s = sqrt(discriminant); // We actually need to use the theoretical velocity that we *would* get to if this was a continuous operation, which ends up being the root of the discriminant. Confirm with vf^2 = v0^2 + 2*a*s
+          /* The ± sign to solve the quadratic follows the current step direction. Not that this really looks like the quadratic formula anymore... but it was once... */
+          targetMicros = 1000000.0f * ( currentVelocity_un_s * (double)Axis1.Dir_logical - oldVelocity_un_s) / accel_un_s2;       
+          /* WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING WARNING */
         }
         else {
           targetMicros = 1000000.0f / abs(currentSeg->initialVelocity_un_s);
@@ -836,25 +840,26 @@ void ISR_STEP() {
       }
 
       // Record the step plan to the journal for debugging purposes
-      if(segCount < NUM_SEGS_RECORDED) {
-        bool record = stepCount < (STEPS_PER_ENTRY / 2); // Record the first few steps in the segment
-        record = record | ( stepsRemainingInSegment < (STEPS_PER_ENTRY / 2) ); // Record the last few steps in the segment
-        record = record & (stepCount < STEPS_PER_ENTRY);
+      // if(segCount < NUM_SEGS_RECORDED) {
+      //   bool record = stepCount < (STEPS_PER_ENTRY / 2); // Record the first few steps in the segment
+      //   record = record | ( stepsRemainingInSegment < (STEPS_PER_ENTRY / 2) ); // Record the last few steps in the segment
+      //   record = record & (stepCount < STEPS_PER_ENTRY);
 
-        if(record){
-          StepJournal[segCount][stepCount].direction = Axis1.Dir_logical;
-          StepJournal[segCount][stepCount].acc = accel_un_s2;
-          StepJournal[segCount][stepCount].vel = currentVelocity_un_s;
-          StepJournal[segCount][stepCount].err = errorAccumulator_us;
-          StepJournal[segCount][stepCount].det = determinate;
-          StepJournal[segCount][stepCount].stepTime = targetMicros;
+      //   if(record){
+      //     StepJournal[segCount][stepCount].direction = Axis1.Dir_logical;
+      //     StepJournal[segCount][stepCount].acc = accel_un_s2;
+      //     StepJournal[segCount][stepCount].vel = currentVelocity_un_s;
+      //     StepJournal[segCount][stepCount].err = errorAccumulator_us;
+      //     StepJournal[segCount][stepCount].det = discriminant;
+      //     StepJournal[segCount][stepCount].stepTime = targetMicros;
 
-          stepCount++;
-        }
-      }
+      //     stepCount++;
+      //   }
+      // }
 
       // Now we know how long we ACTUALLY want to wait for, so let's set the interrupt timing correctly.
       ISR_STEP_THRESHOLD = ISR_STEP_1us * (microsUntilNextStep - DRV_MIN_PULSE_TIME_US);
+      ISR_STEP_RESET_TIMER; // If this ISR took longer than it was supposed to, we end up needing this
       waitFlag = true;
       return;
     }
