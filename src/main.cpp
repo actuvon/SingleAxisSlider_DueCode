@@ -22,13 +22,6 @@ void Setup_Timer_FastMicros();
 uint32_t micros_fast();
 void M1_SetDir(bool dir);
 void M1_ChangeDir();
-void cmd_SetHome();
-void cmd_Pos();
-void cmd_MoveRel();
-void cmd_MoveAbs();
-void cmd_Stop();
-void cmd_Debug();
-void cmd_Seg();
 
 const int PIN_M1_NSLEEP = 49; // C14
 const int PIN_M1_NEN = 46;    // C17
@@ -66,7 +59,7 @@ SerialConsole console(
     ([]() {
         SerialConsoleConfig cfg = PuttyMode();
         cfg.scanPeriod_ms = 100;
-        cfg.numCommands = 15;
+        cfg.numCommands = 20;
         cfg.maxNumArgs = 10;
         return cfg;
     })()
@@ -433,9 +426,11 @@ struct Axis {
 };
 
 // Instantiate Axis1 with kinematic parameters:
-// maxVel=80 mm/s, minVel=0.01 mm/s, maxAccel=150 mm/s^2
-// dispPerRev=8mm, fullStepsPerRev=200, microstepping=16
-Axis Axis1(80.0f, 0.01f, 150.0f, 8.0f, 200.0f, 8);
+// maxVel=75 mm/s, minVel=0.01 mm/s, maxAccel=150 mm/s^2
+// dispPerRev=8mm, fullStepsPerRev=200, microstepping=8
+Axis Axis1(75.0f, 0.01f, 150.0f, 8.0f, 200.0f, 8);
+
+#include "commands.h"
 
 void setup() {
   Serial.begin(115200);
@@ -449,175 +444,10 @@ void setup() {
 
   Axis1.begin();
 
-  console.AddCommand("setHome", cmd_SetHome, "Set the step count to zero at the current location.");
-  console.AddCommand("pos", cmd_Pos, "Print current position in mm and steps");
-  console.AddCommand("mr", cmd_MoveRel, "Move relative distance in mm. Usage: moveRel <distance_mm> [velocity_mm_s] [accel_mm_s2]");
-  console.AddCommand("ma", cmd_MoveAbs, "Move to absolute position in mm. Usage: moveAbs <position_mm> [velocity_mm_s] [accel_mm_s2]");
-  console.AddCommand("stop", cmd_Stop, "Emergency stop - cancel all motion and clear buffers");
-  console.AddCommand("debug", cmd_Debug, "Print motion buffer state");
-
-  console.AddCommand("seg", cmd_Seg, "Schedule a motion segement directly.\nUseage: seg <steps> <init un/s> <final un/s> <acc un/s^2> <dir>");
-  console.AddCommand("go", Setup_Timer_StepperScheduler);
-  console.AddCommand("pb", []() { Axis1.printBuff(); }, "Print buffer");
-  console.AddCommand("sj", printStepJournal, "Print step journal");
-  console.AddCommand("cj", clearStepJournal, "Clear step journal");
+  RegisterCommands();
 }
 
-void loop() {
-  console.Listen(); // Builtin millis() timer set to 10Hz
-}
-
-void cmd_Seg(){
-  uint32_t steps = (uint32_t)atol(console.Arguments[1]);
-  int32_t v0 = (int32_t)atol(console.Arguments[2]);
-  int32_t vf = (int32_t)atol(console.Arguments[3]);
-  int32_t acc = (int32_t)atol(console.Arguments[4]);
-  int8_t dir = (int8_t)atol(console.Arguments[5]);
-
-  Axis1.ScheduleMotionSegment(steps, v0, vf, acc, dir);
-}
-
-void cmd_SetHome(){
-  Axis1.Position_steps = 0;
-  Serial.println("Home position set");
-}
-
-void cmd_Pos(){
-  double position_mm = (double)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
-  Serial.print("Position: ");
-  Serial.print(position_mm);
-  Serial.print(" mm (");
-  Serial.print(Axis1.Position_steps);
-  Serial.println(" steps)");
-}
-
-// Helper function to parse optional velocity and acceleration parameters
-// Returns true if successful, false if there was an error
-bool parseVelAccelParams(double& velocity_mm_s, double& accel_mm_s2) {
-  // Parse optional velocity parameter (default to max velocity)
-  velocity_mm_s = Axis1._maxVelocity_mm_s;
-  if(console.ArgCount >= 3){
-    velocity_mm_s = atof(console.Arguments[2]);
-    if(velocity_mm_s <= 0) velocity_mm_s = 0 - velocity_mm_s;
-    if(velocity_mm_s > Axis1._maxVelocity_mm_s){
-      Serial.print("Warning: velocity clamped to max (");
-      Serial.print(Axis1._maxVelocity_mm_s);
-      Serial.println(" mm/s)");
-      velocity_mm_s = Axis1._maxVelocity_mm_s;
-    }
-  }
-
-  // Parse optional acceleration parameter (default to max acceleration)
-  accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
-  if(console.ArgCount >= 4){
-    accel_mm_s2 = atof(console.Arguments[3]);
-    if(accel_mm_s2 <= 0) accel_mm_s2 = 0 - accel_mm_s2;
-    if(accel_mm_s2 > Axis1._maxAcceleration_mm_s2){
-      Serial.print("Warning: acceleration clamped to max (");
-      Serial.print(Axis1._maxAcceleration_mm_s2);
-      Serial.println(" mm/s^2)");
-      accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
-    }
-  }
-
-  return true;
-}
-
-void cmd_MoveRel(){
-  if(console.ArgCount < 2){
-    Serial.println("Error: requires at least 1 argument (distance in mm)");
-    Serial.println("Usage: moveRel <distance_mm> [velocity_mm_s] [accel_mm_s2]");
-    return;
-  }
-
-  double distance_mm = atof(console.Arguments[1]);
-
-  // Parse velocity and acceleration parameters
-  double velocity_mm_s, accel_mm_s2;
-  if(!parseVelAccelParams(velocity_mm_s, accel_mm_s2)) return;
-
-  bool success = Axis1.ScheduleTrapezoidalMove(distance_mm, velocity_mm_s, accel_mm_s2);
-
-  Serial.print("Moving ");
-  Serial.print(distance_mm);
-  Serial.print(" mm (");
-  Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
-  Serial.print(" steps) @ ");
-  Serial.print(velocity_mm_s);
-  Serial.print(" mm/s, ");
-  Serial.print(accel_mm_s2);
-  Serial.println(" mm/s^2");
-
-  //Axis1.printBuff();
-  
-  if(!success) {
-    Serial.println("Error: motion buffer full");
-  }
-}
-
-void cmd_MoveAbs(){
-  if(console.ArgCount < 2){
-    Serial.println("Error: requires at least 1 argument (position in mm)");
-    Serial.println("Usage: moveAbs <position_mm> [velocity_mm_s] [accel_mm_s2]");
-    return;
-  }
-
-  double target_position_mm = atof(console.Arguments[1]);
-
-  // Calculate current position in mm
-  double current_position_mm = (double)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
-
-  // Calculate the relative distance needed
-  double distance_mm = target_position_mm - current_position_mm;
-
-  // Parse velocity and acceleration parameters
-  double velocity_mm_s, accel_mm_s2;
-  if(!parseVelAccelParams(velocity_mm_s, accel_mm_s2)) return;
-
-  // Schedule the move
-  bool success = Axis1.ScheduleTrapezoidalMove(distance_mm, velocity_mm_s, accel_mm_s2);
-
-  if(success){
-    Serial.print("Moving to ");
-    Serial.print(target_position_mm);
-    Serial.print(" mm (");
-    Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
-    Serial.print(" steps) @ ");
-    Serial.print(velocity_mm_s);
-    Serial.print(" mm/s, ");
-    Serial.print(accel_mm_s2);
-    Serial.println(" mm/s^2");
-  }
-  else {
-    Serial.println("Error: motion buffer full");
-  }
-}
-
-void cmd_Stop(){
-  Axis1.STOP_ALL();
-  Serial.println("STOPPED - all motion canceled, buffers cleared");
-}
-
-void cmd_Debug(){
-  Serial.print("Current segment IX: ");
-  Serial.println(Axis1._currentSegmentIX);
-  Serial.print("Next unplanned IX: ");
-  Serial.println(Axis1._nextUnplannedSegmentIX);
-  Serial.print("Stopped: ");
-  Serial.println(Axis1.Stopped);
-
-  // Print first few segments
-  for(int i = 0; i < 5; i++){
-    Serial.print("Seg[");
-    Serial.print(i);
-    Serial.print("]: steps=");
-    Serial.print(Axis1.MotionPlan[i].steps);
-    Serial.print(" vel=");
-    Serial.print(Axis1.MotionPlan[i].targetVelocity_un_s);
-    Serial.print(" accel=");
-    Serial.println(Axis1.MotionPlan[i].accel_un_s2);
-  }
-}
+void loop() { console.Listen(); }
 
 void Setup_Timer_StepperScheduler() {
   PMC->PMC_PCER1 |= PMC_PCER1_PID35;                      // TC8 power ON : Timer Counter 2 channel 2 IS TC8 - see page 38
