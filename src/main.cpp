@@ -24,8 +24,12 @@ uint32_t micros_fast();
 void M1_SetDir(bool dir);
 void M1_ChangeDir();
 void cmd_SetHome();
+void cmd_Pos();
 void cmd_MoveRel();
+void cmd_MoveAbs();
 void cmd_Stop();
+void cmd_Debug();
+void cmd_Seg();
 
 const int PIN_M1_NSLEEP = 49; // C14
 const int PIN_M1_NEN = 46;    // C17
@@ -52,22 +56,59 @@ const int PIN_M1_DIR = 48;  // C15
 #define ISR_TICK TC3_Handler
 
 #define ISR_STEP_THRESHOLD TC2->TC_CHANNEL[2].TC_RC
+#define ISR_STEP_RESET_TIMER TC2->TC_CHANNEL[2].TC_CCR = TC_CCR_SWTRG
 #define ISR_STEP_1us 42
+
+#define PSR Serial.print
+
+#define MOTION_PLAN_BUFF_SIZE 128 // DO NOT CHANGE THIS FROM 128 YET. There is bitwise rollover logic that currently depends on this being 128
 
 SerialConsole console(
     ([]() {
         SerialConsoleConfig cfg = PuttyMode();
         cfg.scanPeriod_ms = 100;
+        cfg.numCommands = 15;
+        cfg.maxNumArgs = 10;
         return cfg;
     })()
 );
 
+// No direction changes allowed inside a single motion segment
 struct MotionSegment {
+    int8_t direction = 0;            // positive towards the flange, negative towards the motor
     uint32_t steps = 0;              // Number of steps in the segment
-    uint32_t targetPeriod_us = 0;    // Try to get to this velocity (step period in us) and stay there
+    int32_t initialVelocity_un_s = 0;// Start at this velocity
     int32_t targetVelocity_un_s = 0; // Try to get to this velocity (microsteps per second) and stay there. Positive towards the flange.
     int32_t accel_un_s2 = 0;         // Acceleration rate to work towards (in units of microsteps per second squared). Positive towards the flange.
 };
+
+#define STEPS_PER_ENTRY 20
+#define NUM_SEGS_RECORDED 5
+struct StepRecord {
+  int8_t direction = 0;
+  float acc;
+  float vel;
+  float err;
+  float det;
+  float stepTime = 0;
+};
+volatile StepRecord StepJournal[NUM_SEGS_RECORDED][STEPS_PER_ENTRY];
+volatile uint8_t stepCount = 0;
+volatile int8_t segCount = -1;
+
+void printStepJournal(){
+  for (int i=0; i< NUM_SEGS_RECORDED; i++){
+    for (int j=0; j<STEPS_PER_ENTRY; j++){
+      PSR(i);PSR(", ");PSR(j);PSR(", ");
+      PSR(StepJournal[i][j].direction);PSR(", ");
+      PSR(StepJournal[i][j].acc);PSR(", ");
+      PSR(StepJournal[i][j].vel);PSR(", ");
+      PSR(StepJournal[i][j].err, 4);PSR(", ");
+      PSR(StepJournal[i][j].det, 4);PSR(", ");
+      PSR(StepJournal[i][j].stepTime, 4);PSR("\n");
+    }
+  }
+}
 
 /* 
 TODO:
@@ -85,14 +126,14 @@ struct Axis {
 
   volatile bool stopAllFlag = false; // Set to true to cancel all motion and clear buffers
 
-  MotionSegment MotionPlan[128]; // The ISR will automatically execute any motion plan placed here. ROLLING BUFFER.
+  volatile MotionSegment MotionPlan[MOTION_PLAN_BUFF_SIZE]; // The ISR will automatically execute any motion plan placed here. ROLLING BUFFER.
   volatile uint8_t _currentSegmentIX = 0; // The current (physically running) index of the rolling MotionPlan buffer.
   volatile uint8_t _nextUnplannedSegmentIX = 0; // The next available index in the MotionPlan buffer that hasn't already been scheduled. When this matches the current segment, we know it's time to stop and wait.
 
   /* Kinematics - mm-based parameters (user-facing) */
-  float _maxAcceleration_mm_s2;
   float _maxVelocity_mm_s;
   float _minVelocity_mm_s;
+  float _maxAcceleration_mm_s2;
   float _dispPerRev_mm_rev;
   float _fullStepsPerRevolution_n_rev;
   uint8_t _microStepMultiplier_un_n;
@@ -127,12 +168,47 @@ struct Axis {
     _minStepPeriod_us = 1000000.0f / _maxVelocity_un_s;
   }
 
+  void printBuff(){
+    volatile MotionSegment *seg;
+
+    PSR(_currentSegmentIX);
+    PSR("\n");PSR(_nextUnplannedSegmentIX);
+    PSR("\n");
+
+    for(int i = 0; i < MOTION_PLAN_BUFF_SIZE; i++){
+      int ix = (_currentSegmentIX + i) % MOTION_PLAN_BUFF_SIZE;
+
+      if (ix == _nextUnplannedSegmentIX) break;
+
+      seg = &MotionPlan[ix];
+
+      PSR("ix ");PSR(ix);PSR(": dir=");
+      PSR(seg->direction);PSR(";\t");
+      PSR(seg->steps);PSR(" steps;\tv0=");
+      PSR(seg->initialVelocity_un_s);PSR(" un/s;\tvf=");
+      PSR(seg->targetVelocity_un_s);PSR(" un/s;\ta=");
+      PSR(seg->accel_un_s2);PSR(" un/s/s\n");
+    }
+  }
+
   // Schedule a motion segment into the buffer
   // Returns true if successful, false if buffer is full
   // Rule: No direction changes within a segment, constant acceleration
-  bool ScheduleMotionSegment(uint32_t steps, int32_t targetVelocity_un_s, int32_t accel_un_s2) {
+  bool ScheduleMotionSegment(uint32_t steps, int32_t initialVelocity_un_s, int32_t targetVelocity_un_s, int32_t accel_un_s2, int8_t direction) {
     if(steps == 0) return false;
 
+    Serial.print("Scheduling ");
+    if(direction < 0) Serial.print("-");
+    Serial.print(steps);
+    Serial.print(" steps at initial velocity ");
+    Serial.print(initialVelocity_un_s);
+    Serial.print(" un/s and target velocity ");
+    Serial.print(targetVelocity_un_s);
+    Serial.print(" un/s and acceleration ");
+    Serial.print(accel_un_s2);
+    Serial.println(" un/s^2");
+
+    noInterrupts();
     // Check if buffer is full
     uint8_t nextIdx = _nextUnplannedSegmentIX;
     uint8_t afterNextIdx = (nextIdx + 1) & 0x7F;
@@ -140,31 +216,78 @@ struct Axis {
       return false; // Buffer full
     }
 
-    MotionSegment* seg = &MotionPlan[nextIdx];
+    volatile MotionSegment* seg = &MotionPlan[nextIdx];
     seg->steps = steps;
+    seg->initialVelocity_un_s = initialVelocity_un_s;
     seg->targetVelocity_un_s = targetVelocity_un_s;
     seg->accel_un_s2 = accel_un_s2;
+    seg->direction = direction;
 
     _nextUnplannedSegmentIX = afterNextIdx;
+    interrupts();
+
     return true;
   }
 
-  // Schedule a trapezoidal move
-  // Distance in steps (signed), velocity in mm/s, acceleration in mm/s^2
-  bool ScheduleTrapezoidalMove(int32_t steps, float velocity_mm_s, float accel_mm_s2) {
-    if(steps == 0) return false;
+  // Schedule a trapezoidal move with proper accel/cruise/decel phases
+  // Distance in mm (signed), velocity in mm/s, acceleration in mm/s^2
+  bool ScheduleTrapezoidalMove(float disp_mm, float velocity_mm_s, float accel_mm_s2) {
+    if(disp_mm == 0) return false;
+
+    int32_t steps = disp_mm * StepsPerDisp_un_mm;
 
     // Determine direction
-    int8_t direction = (steps > 0) ? 1 : -1;
-    uint32_t absSteps = abs(steps);
+    int8_t direction = (disp_mm > 0) ? 1 : -1;
+
+    // Make sure these are positive
+    velocity_mm_s = (velocity_mm_s < 0) ? 0-velocity_mm_s : velocity_mm_s;
+    accel_mm_s2 = (accel_mm_s2 < 0) ? 0-accel_mm_s2 : accel_mm_s2;
 
     // Convert velocity and acceleration to units/s using StepsPerDisp_un_mm
-    int32_t targetVel = direction * (int32_t)(velocity_mm_s * StepsPerDisp_un_mm);
-    int32_t accel = direction * (int32_t)(accel_mm_s2 * StepsPerDisp_un_mm);
+    int32_t targetVel_un_s = (int32_t)(velocity_mm_s * StepsPerDisp_un_mm);
+    int32_t accel_un_s2 = (int32_t)(accel_mm_s2 * StepsPerDisp_un_mm);
 
-    // For now, simple single-segment move with constant acceleration
-    // TODO: Implement proper trapezoidal profiling with accel/cruise/decel phases
-    return ScheduleMotionSegment(absSteps, targetVel, accel);
+    // Calculate steps needed to reach target velocity from zero
+    // Using v^2 = v0^2 + 2*a*s, solving for s: s = (v^2 - v0^2) / (2*a)
+    // Starting from rest (v0 = 0): s = v^2 / (2*a)
+    uint32_t accelSteps = (targetVel_un_s * targetVel_un_s) / (2 * accel_un_s2);
+    uint32_t decelSteps = accelSteps; // Symmetric deceleration
+
+    // Check if we have enough distance to reach full speed
+    if((accelSteps + decelSteps) > abs(steps)) {
+      // Triangular profile - can't reach target velocity
+      // Split distance evenly between accel and decel
+      accelSteps = abs(steps) / 2;
+      decelSteps = abs(steps) - accelSteps;
+
+      // Calculate actual peak velocity we'll reach: v^2 = 2*a*s
+      targetVel_un_s = (int32_t)sqrt(2.0f * accel_un_s2 * accelSteps);
+
+      // Schedule acceleration phase (accel from 0 to targetVel)
+      if(!ScheduleMotionSegment(accelSteps, 0, targetVel_un_s * direction, accel_un_s2 * direction, direction)) return false;
+
+      // Schedule deceleration phase (decel from targetVel back to 0)
+      // Target velocity should be 0 but acceleration should match the deceleration needed
+      if(!ScheduleMotionSegment(decelSteps, targetVel_un_s * direction, 0, direction * (-accel_un_s2), direction)) return false;
+    }
+    else {
+      // Trapezoidal profile - can reach target velocity
+      uint32_t cruiseSteps = abs(steps) - accelSteps - decelSteps;
+
+      // Schedule acceleration phase (accel from 0 to targetVel)
+      if(!ScheduleMotionSegment(accelSteps, 0, direction * targetVel_un_s, direction * accel_un_s2, direction)) return false;
+
+      // Schedule cruise phase (constant velocity, zero acceleration)
+      if(cruiseSteps > 0) {
+        if(!ScheduleMotionSegment(cruiseSteps, direction * targetVel_un_s, direction * targetVel_un_s, 0, direction)) return false;
+      }
+
+      // Schedule deceleration phase (decel from targetVel back to 0)
+      // Target velocity should be 0 but acceleration should match the deceleration needed
+      if(!ScheduleMotionSegment(decelSteps, direction * targetVel_un_s, 0, direction * (-accel_un_s2), direction)) return false;
+    }
+
+    return true;
   }
 
   /* DRV8825 Stepper Driver Controls (Pin state variables) */
@@ -273,30 +396,16 @@ struct Axis {
 };
 
 // Instantiate Axis1 with kinematic parameters:
-// maxVel=25 mm/s, minVel=0.01 mm/s, maxAccel=1 mm/s^2
+// maxVel=25 mm/s, minVel=0.01 mm/s, maxAccel=10 mm/s^2
 // dispPerRev=8mm, fullStepsPerRev=200, microstepping=32
-Axis Axis1(25.0f, 0.01f, 1.0f, 8.0f, 200.0f, 32);
-
-uint8_t L1_motor1_Dir = 1; // DIR 1 goes towards the flange bearing and DIR 0 goes towards the motor
-
-int counter = 0;
-
-// Shared variables between ISR_STEP and ISR_CALC
-volatile float calc_accel_un_s2 = 0;
-volatile float calc_currentVelocity_un_s = 0;
-volatile int8_t calc_Dir_logical = 0;
-volatile float calc_errorAccumulator_us = 0;
-volatile uint32_t calc_result_microsUntilNextStep = 0;
-volatile float calc_result_currentVelocity_un_s = 0;
-volatile float calc_result_errorAccumulator_us = 0;
-volatile bool calc_ready = false;
+Axis Axis1(25.0f, 0.01f, 10.0f, 8.0f, 200.0f, 32);
 
 void setup() {
   Serial.begin(115200);
   delay(10);
   Serial.println("Serial online");
 
-  Setup_Timer_StepperScheduler();
+  //Setup_Timer_StepperScheduler();
   //Setup_Timer_KernelScheduler(); // we are using a non-deterministic millis() timer for now, which is built-in to the SerialConsole object
 
   pinMode(LED_BUILTIN, OUTPUT);
@@ -304,12 +413,30 @@ void setup() {
   M1_Setup();
 
   console.AddCommand("setHome", cmd_SetHome, "Set the step count to zero at the current location.");
-  console.AddCommand("moveRel", cmd_MoveRel, "Move relative distance in mm. Usage: moveRel <distance_mm> [velocity_mm_s] [accel_mm_s2]");
+  console.AddCommand("pos", cmd_Pos, "Print current position in mm and steps");
+  console.AddCommand("mr", cmd_MoveRel, "Move relative distance in mm. Usage: moveRel <distance_mm> [velocity_mm_s] [accel_mm_s2]");
+  console.AddCommand("ma", cmd_MoveAbs, "Move to absolute position in mm. Usage: moveAbs <position_mm> [velocity_mm_s] [accel_mm_s2]");
   console.AddCommand("stop", cmd_Stop, "Emergency stop - cancel all motion and clear buffers");
+  console.AddCommand("debug", cmd_Debug, "Print motion buffer state");
+
+  console.AddCommand("seg", cmd_Seg, "Schedule a motion segement directly.\nUseage: seg <steps> <init un/s> <final un/s> <acc un/s^2> <dir>");
+  console.AddCommand("go", Setup_Timer_StepperScheduler);
+  console.AddCommand("pb", []() { Axis1.printBuff(); }, "Print buffer");
+  console.AddCommand("sj", printStepJournal, "Print step journal");
 }
 
 void loop() {
   console.Listen(); // Builtin millis() timer set to 10Hz
+}
+
+void cmd_Seg(){
+  uint32_t steps = (uint32_t)atol(console.Arguments[1]);
+  int32_t v0 = (int32_t)atol(console.Arguments[2]);
+  int32_t vf = (int32_t)atol(console.Arguments[3]);
+  int32_t acc = (int32_t)atol(console.Arguments[4]);
+  int8_t dir = (int8_t)atol(console.Arguments[5]);
+
+  Axis1.ScheduleMotionSegment(steps, v0, vf, acc, dir);
 }
 
 void M1_Setup(){
@@ -328,8 +455,8 @@ void M1_Setup(){
   digitalWrite(PIN_M1_M0, HIGH);
   digitalWrite(PIN_M1_M1, HIGH);
   digitalWrite(PIN_M1_M2, HIGH);
+  digitalWrite(PIN_M1_DIR, HIGH);  // Initialize to match DRV_Dir = 1
 
-  digitalWrite(PIN_M1_DIR, L1_motor1_Dir);
   digitalWrite(PIN_M1_STEP, LOW);
   delay(1);
 }
@@ -337,6 +464,47 @@ void M1_Setup(){
 void cmd_SetHome(){
   Axis1.Position_steps = 0;
   Serial.println("Home position set");
+}
+
+void cmd_Pos(){
+  float position_mm = (float)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
+  Serial.print("Position: ");
+  Serial.print(position_mm);
+  Serial.print(" mm (");
+  Serial.print(Axis1.Position_steps);
+  Serial.println(" steps)");
+}
+
+// Helper function to parse optional velocity and acceleration parameters
+// Returns true if successful, false if there was an error
+bool parseVelAccelParams(float& velocity_mm_s, float& accel_mm_s2) {
+  // Parse optional velocity parameter (default to max velocity)
+  velocity_mm_s = Axis1._maxVelocity_mm_s;
+  if(console.ArgCount >= 3){
+    velocity_mm_s = atof(console.Arguments[2]);
+    if(velocity_mm_s <= 0) velocity_mm_s = 0 - velocity_mm_s;
+    if(velocity_mm_s > Axis1._maxVelocity_mm_s){
+      Serial.print("Warning: velocity clamped to max (");
+      Serial.print(Axis1._maxVelocity_mm_s);
+      Serial.println(" mm/s)");
+      velocity_mm_s = Axis1._maxVelocity_mm_s;
+    }
+  }
+
+  // Parse optional acceleration parameter (default to max acceleration)
+  accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
+  if(console.ArgCount >= 4){
+    accel_mm_s2 = atof(console.Arguments[3]);
+    if(accel_mm_s2 <= 0) accel_mm_s2 = 0 - accel_mm_s2;
+    if(accel_mm_s2 > Axis1._maxAcceleration_mm_s2){
+      Serial.print("Warning: acceleration clamped to max (");
+      Serial.print(Axis1._maxAcceleration_mm_s2);
+      Serial.println(" mm/s^2)");
+      accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
+    }
+  }
+
+  return true;
 }
 
 void cmd_MoveRel(){
@@ -348,54 +516,56 @@ void cmd_MoveRel(){
 
   float distance_mm = atof(console.Arguments[1]);
 
-  // Convert mm to steps using StepsPerDisp_un_mm
-  int32_t steps = (int32_t)(distance_mm * Axis1.StepsPerDisp_un_mm);
+  // Parse velocity and acceleration parameters
+  float velocity_mm_s, accel_mm_s2;
+  if(!parseVelAccelParams(velocity_mm_s, accel_mm_s2)) return;
 
-  if(steps == 0){
-    Serial.println("Error: distance too small or zero");
+  bool success = Axis1.ScheduleTrapezoidalMove(distance_mm, velocity_mm_s, accel_mm_s2);
+
+  Serial.print("Moving ");
+  Serial.print(distance_mm);
+  Serial.print(" mm (");
+  Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
+  Serial.print(" steps) @ ");
+  Serial.print(velocity_mm_s);
+  Serial.print(" mm/s, ");
+  Serial.print(accel_mm_s2);
+  Serial.println(" mm/s^2");
+
+  Axis1.printBuff();
+  
+  if(!success) {
+    Serial.println("Error: motion buffer full");
+  }
+}
+
+void cmd_MoveAbs(){
+  if(console.ArgCount < 2){
+    Serial.println("Error: requires at least 1 argument (position in mm)");
+    Serial.println("Usage: moveAbs <position_mm> [velocity_mm_s] [accel_mm_s2]");
     return;
   }
 
-  // Parse optional velocity parameter (default to max velocity)
-  float velocity_mm_s = Axis1._maxVelocity_mm_s;
-  if(console.ArgCount >= 3){
-    velocity_mm_s = atof(console.Arguments[2]);
-    if(velocity_mm_s <= 0){
-      Serial.println("Error: velocity must be positive");
-      return;
-    }
-    if(velocity_mm_s > Axis1._maxVelocity_mm_s){
-      Serial.print("Warning: velocity clamped to max (");
-      Serial.print(Axis1._maxVelocity_mm_s);
-      Serial.println(" mm/s)");
-      velocity_mm_s = Axis1._maxVelocity_mm_s;
-    }
-  }
+  float target_position_mm = atof(console.Arguments[1]);
 
-  // Parse optional acceleration parameter (default to max acceleration)
-  float accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
-  if(console.ArgCount >= 4){
-    accel_mm_s2 = atof(console.Arguments[3]);
-    if(accel_mm_s2 <= 0){
-      Serial.println("Error: acceleration must be positive");
-      return;
-    }
-    if(accel_mm_s2 > Axis1._maxAcceleration_mm_s2){
-      Serial.print("Warning: acceleration clamped to max (");
-      Serial.print(Axis1._maxAcceleration_mm_s2);
-      Serial.println(" mm/s^2)");
-      accel_mm_s2 = Axis1._maxAcceleration_mm_s2;
-    }
-  }
+  // Calculate current position in mm
+  float current_position_mm = (float)Axis1.Position_steps / Axis1.StepsPerDisp_un_mm;
+
+  // Calculate the relative distance needed
+  float distance_mm = target_position_mm - current_position_mm;
+
+  // Parse velocity and acceleration parameters
+  float velocity_mm_s, accel_mm_s2;
+  if(!parseVelAccelParams(velocity_mm_s, accel_mm_s2)) return;
 
   // Schedule the move
-  bool success = Axis1.ScheduleTrapezoidalMove(steps, velocity_mm_s, accel_mm_s2);
+  bool success = Axis1.ScheduleTrapezoidalMove(distance_mm, velocity_mm_s, accel_mm_s2);
 
   if(success){
-    Serial.print("Moving ");
-    Serial.print(distance_mm);
+    Serial.print("Moving to ");
+    Serial.print(target_position_mm);
     Serial.print(" mm (");
-    Serial.print(steps);
+    Serial.print(distance_mm * Axis1.StepsPerDisp_un_mm);
     Serial.print(" steps) @ ");
     Serial.print(velocity_mm_s);
     Serial.print(" mm/s, ");
@@ -412,16 +582,25 @@ void cmd_Stop(){
   Serial.println("STOPPED - all motion canceled, buffers cleared");
 }
 
-void M1_SetDir(bool dir){
-  if(dir != L1_motor1_Dir){
-    L1_motor1_Dir = dir;
-    digitalWrite(PIN_M1_DIR, dir);
-  }
-}
+void cmd_Debug(){
+  Serial.print("Current segment IX: ");
+  Serial.println(Axis1._currentSegmentIX);
+  Serial.print("Next unplanned IX: ");
+  Serial.println(Axis1._nextUnplannedSegmentIX);
+  Serial.print("Stopped: ");
+  Serial.println(Axis1.Stopped);
 
-void M1_ChangeDir(){
-  L1_motor1_Dir = !L1_motor1_Dir;
-  digitalWrite(PIN_M1_DIR, !L1_motor1_Dir);
+  // Print first few segments
+  for(int i = 0; i < 5; i++){
+    Serial.print("Seg[");
+    Serial.print(i);
+    Serial.print("]: steps=");
+    Serial.print(Axis1.MotionPlan[i].steps);
+    Serial.print(" vel=");
+    Serial.print(Axis1.MotionPlan[i].targetVelocity_un_s);
+    Serial.print(" accel=");
+    Serial.println(Axis1.MotionPlan[i].accel_un_s2);
+  }
 }
 
 void Setup_Timer_StepperScheduler() {
@@ -465,8 +644,8 @@ void ISR_STEP() {
   static uint32_t stepsRemainingInSegment = 0;
   static uint8_t dirChgWait = 0; // This gets set to DRV_DIR_CHG_WAIT_US when needed
   static float errorAccumulator_us = 0;
-  static float accel_un_s2 = 0; // Moved out of phase 2 scope
-  static float currentVelocity_un_s = 0; // Moved out of phase 3 scope
+  static float accel_un_s2 = 0;
+  static float currentVelocity_un_s = 0;
 
   /* stepPhase
   0 - Skip if we are still have steps left in the current segment
@@ -480,7 +659,7 @@ void ISR_STEP() {
   static uint8_t stepPhase = 0;
   static bool waitFlag = false; // This will help us to see if a WAIT has already been done. We wait by setting the interrupt timer to our wait time, setting this flag, returning, and waiting for the interrupt to come back, then clearing this flag.
 
-  static MotionSegment* currentSeg = nullptr;
+  static volatile MotionSegment* currentSeg = nullptr;
 
   TC2->TC_CHANNEL[2].TC_SR; // Read and clear status register
 
@@ -490,6 +669,8 @@ void ISR_STEP() {
   if(Axis1.stopAllFlag) {
     stepsRemainingInSegment = 0;
     Axis1.stopAllFlag = false;
+    stepPhase = 0;
+    Axis1._currentSegmentIX = Axis1._nextUnplannedSegmentIX;
   }
 
   if (stepPhase == 0) { // Load the next motion segment
@@ -497,19 +678,22 @@ void ISR_STEP() {
       uint8_t currentIdx = Axis1._currentSegmentIX;
       uint8_t nextUnplannedIdx = Axis1._nextUnplannedSegmentIX;
       dirChgWait = 0;
+      errorAccumulator_us = 0;
 
       if(currentIdx != nextUnplannedIdx){ // We have a segment to load.
         currentSeg = &Axis1.MotionPlan[currentIdx];
 
         if(currentSeg->steps > 0){ // The segment is real, not fake
           Axis1.Go();
-          stepsRemainingInSegment = currentSeg->steps;
 
           // Bitwise rollover
           Axis1._currentSegmentIX = (currentIdx + 1) & 0x7F;
 
-          // Set logical direction based on target velocity sign
-          Axis1.Dir_logical = (currentSeg->targetVelocity_un_s > 0) ? 1 : -1;
+          // Load motion settings from segment
+          stepsRemainingInSegment = currentSeg->steps;
+          Axis1.Dir_logical = currentSeg->direction;
+          accel_un_s2 = (float)currentSeg->accel_un_s2;
+          currentVelocity_un_s = (float)currentSeg->initialVelocity_un_s;
 
           bool stepDir = (Axis1.Dir_logical > 0);
           if( stepDir != Axis1.getDRV_Dir() ){ // We have to change directions
@@ -518,19 +702,21 @@ void ISR_STEP() {
           }
           else dirChgWait = 0;
 
-          // Load acceleration from segment
-          accel_un_s2 = (float)currentSeg->accel_un_s2;
+          segCount++;
+          stepCount = 0;
 
           stepPhase++;
         }
         else {
           Axis1.Stop();
           ISR_STEP_THRESHOLD = ISR_STEP_1us * ISR_STEP_IDLE_US;
+          ISR_STEP_RESET_TIMER;
         }
       }
       else {
         Axis1.Stop();
         ISR_STEP_THRESHOLD = ISR_STEP_1us * ISR_STEP_IDLE_US;
+        ISR_STEP_RESET_TIMER;
       }
     }
     else stepPhase++; // It shouldn't even be possible for us to get here
@@ -542,6 +728,7 @@ void ISR_STEP() {
   if (stepPhase == 1) {
     if(!waitFlag && dirChgWait > 0){
       ISR_STEP_THRESHOLD = ISR_STEP_1us * dirChgWait; // Change the interrupt timing to come back after the direction change wait is done (if needed)
+      ISR_STEP_RESET_TIMER;
       waitFlag = true;
       return;
     }
@@ -556,6 +743,7 @@ void ISR_STEP() {
   if (stepPhase == 2) {
     if(!waitFlag){
       ISR_STEP_THRESHOLD = ISR_STEP_1us * DRV_MIN_PULSE_TIME_US; // Change the interrupt timing to come back after the pulse wait is done
+      ISR_STEP_RESET_TIMER;
       waitFlag = true;
       return;
     }
@@ -578,6 +766,7 @@ void ISR_STEP() {
       ISR_STEP_THRESHOLD = ISR_STEP_1us * (Axis1._minStepPeriod_us - DRV_MIN_PULSE_TIME_US);
       waitFlag = true;
 
+      float targetMicros = 0;
       uint32_t microsUntilNextStep = 0;
 
       /* This is based off the whole s = v0*t + 1/2*a*t^2 thing; solving it with the quadratic formula to determine step time. */
@@ -590,10 +779,16 @@ void ISR_STEP() {
         currentVelocity_un_s = (float)Axis1.Dir_logical * Axis1._minVelocity_un_s;
         errorAccumulator_us = 0;
       }
-      else {
-        /* The ± sign to solve the quadratic follows the current step direction */
-        float targetMicros = (sqrt(determinate) * (float)Axis1.Dir_logical - currentVelocity_un_s) / accel_un_s2;
-        currentVelocity_un_s = (float)Axis1.Dir_logical * 1000000.0f / targetMicros;
+      else {        
+        if(accel_un_s2 != 0){
+          /* The ± sign to solve the quadratic follows the current step direction */
+          targetMicros = 1000000.0f * (sqrtf(determinate) * (float)Axis1.Dir_logical - currentVelocity_un_s) / accel_un_s2;
+          currentVelocity_un_s = (float)Axis1.Dir_logical * 1000000.0f / targetMicros;
+        }
+        else {
+          targetMicros = 1000000.0f / abs(currentSeg->initialVelocity_un_s);
+          currentVelocity_un_s = currentSeg->initialVelocity_un_s;
+        }
 
         if(targetMicros > (float)Axis1._maxStepPeriod_us) {
           targetMicros = (float)Axis1._maxStepPeriod_us;
@@ -621,6 +816,24 @@ void ISR_STEP() {
         }
       }
 
+      // Record the step plan to the journal for debugging purposes
+      if(segCount < NUM_SEGS_RECORDED) {
+        bool record = stepCount < (STEPS_PER_ENTRY / 2); // Record the first few steps in the segment
+        record = record | ( stepsRemainingInSegment < (STEPS_PER_ENTRY / 2) ); // Record the last few steps in the segment
+        record = record & (stepCount < STEPS_PER_ENTRY);
+
+        if(record){
+          StepJournal[segCount][stepCount].direction = Axis1.Dir_logical;
+          StepJournal[segCount][stepCount].acc = accel_un_s2;
+          StepJournal[segCount][stepCount].vel = currentVelocity_un_s;
+          StepJournal[segCount][stepCount].err = errorAccumulator_us;
+          StepJournal[segCount][stepCount].det = determinate;
+          StepJournal[segCount][stepCount].stepTime = targetMicros;
+
+          stepCount++;
+        }
+      }
+
       // Now we know how long we ACTUALLY want to wait for, so let's set the interrupt timing correctly.
       ISR_STEP_THRESHOLD = ISR_STEP_1us * (microsUntilNextStep - DRV_MIN_PULSE_TIME_US);
       waitFlag = true;
@@ -631,6 +844,7 @@ void ISR_STEP() {
       stepPhase = (stepsRemainingInSegment == 0) ? 0 : 1;
 
       ISR_STEP_THRESHOLD = ISR_STEP_1us * ISR_STEP_IDLE_US;
+      ISR_STEP_RESET_TIMER;
       goto STEP_ISR_TOP;
     }
   }
