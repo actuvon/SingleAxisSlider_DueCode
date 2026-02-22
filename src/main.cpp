@@ -57,8 +57,79 @@ SerialConsole console(
     })()
 );
 
+using M1_StepPin = FastPin<&PIOC->PIO_SODR, &PIOC->PIO_CODR, &PIOC->PIO_ODSR, PIO_ODSR_P19>;
+using M1_DirPin =  FastPin<&PIOC->PIO_SODR, &PIOC->PIO_CODR, &PIOC->PIO_ODSR, PIO_ODSR_P15>;
+using TM1_Driver = DRV8825_Driver<M1_StepPin, M1_DirPin>;
+
+GenericPin M1_Driver_NEnable;
+M1_Driver_NEnable.Setup = []() { pinMode(PIN_M1_NEN, OUTPUT); };
+M1_Driver_NEnable.SetHigh = []() { digitalWrite(PIN_M1_NEN, HIGH); };
+M1_Driver_NEnable.SetLow = []() { digitalWrite(PIN_M1_NEN, LOW); };
+M1_Driver_NEnable.Read = []() { return digitalRead(PIN_M1_NEN); };
+
+GenericPin M1_Driver_NSleep;
+M1_Driver_NSleep.Setup = []() { pinMode(PIN_M1_NSLEEP, OUTPUT); };
+M1_Driver_NSleep.SetHigh = []() { digitalWrite(PIN_M1_NSLEEP, HIGH); };
+M1_Driver_NSleep.SetLow = []() { digitalWrite(PIN_M1_NSLEEP, LOW); };
+M1_Driver_NSleep.Read = []() { return digitalRead(PIN_M1_NSLEEP); };
+
+GenericPin M1_Driver_NReset;
+M1_Driver_NReset.Setup = []() { pinMode(PIN_M1_NRESET, OUTPUT); };
+M1_Driver_NReset.SetHigh = []() { digitalWrite(PIN_M1_NRESET, HIGH); };
+M1_Driver_NReset.SetLow = []() { digitalWrite(PIN_M1_NRESET, LOW); };
+M1_Driver_NReset.Read = []() { return digitalRead(PIN_M1_NRESET); };
+
+GenericPin M1_Driver_NFault;
+M1_Driver_NFault.Setup = []() { pinMode(PIN_M1_NFAULT, INPUT); };
+M1_Driver_NFault.Read = []() { return digitalRead(PIN_M1_NFAULT); };
+
+GenericPin M1_Driver_M0;
+M1_Driver_M0.Setup = []() { pinMode(PIN_M1_M0, OUTPUT); };
+M1_Driver_M0.SetHigh = []() { digitalWrite(PIN_M1_M0, HIGH); };
+M1_Driver_M0.SetLow = []() { digitalWrite(PIN_M1_M0, LOW); };
+
+GenericPin M1_Driver_M1;
+M1_Driver_M1.Setup = []() { pinMode(PIN_M1_M1, OUTPUT); };
+M1_Driver_M1.SetHigh = []() { digitalWrite(PIN_M1_M1, HIGH); };
+M1_Driver_M1.SetLow = []() { digitalWrite(PIN_M1_M1, LOW); };
+
+GenericPin M1_Driver_M2;
+M1_Driver_M2.Setup = []() { pinMode(PIN_M1_M2, OUTPUT); };
+M1_Driver_M2.SetHigh = []() { digitalWrite(PIN_M1_M2, HIGH); };
+M1_Driver_M2.SetLow = []() { digitalWrite(PIN_M1_M2, LOW); };
+
+GenericPin M1_Driver_Step;
+M1_Driver_Step.Setup = []() { pinMode(PIN_M1_STEP, OUTPUT); };
+
+GenericPin M1_Driver_Dir;
+M1_Driver_Dir.Setup = []() { pinMode(PIN_M1_DIR, OUTPUT); };
+M1_Driver_Dir.Read = []() { return digitalRead(PIN_M1_DIR); };
+
+TM1_Driver M1_Driver(
+  M1_Driver_NEnable,
+  M1_Driver_NSleep,
+  M1_Driver_NReset,
+  M1_Driver_NFault,
+  M1_Driver_M0,
+  M1_Driver_M1,
+  M1_Driver_M2,
+  M1_Driver_Step,
+  M1_Driver_Dir
+);
+
 // Instantiate Axis1 with kinematic parameters: maxVel=50 mm/s, minVel=0.01 mm/s, maxAccel=150 mm/s^2 dispPerRev=8mm, fullStepsPerRev=200, microstepping=8
-Axis Axis1(50.0f, 0.01f, 150.0f, 8.0f, 200.0f, 8);
+StepperAxis<TM1_Driver> Axis1([]() -> {
+  StepperAxisConfig cfg;
+
+  cfg.MaxVelocity_mm_s = 50.0;
+  cfg.MinVelocity_mm_s = 150.0;
+  cfg.MaxAcceleration_mm_s2 = 0.1;
+  cfg.DispPerRev_mm_rev = 8.0;
+  cfg.FullStepsPerRevolution_n_rev = 200.0;
+  cfg.MicroStepMultiplier_un_n = 8;
+  
+  return cfg;
+}());
 
 #include "commands.h"
 

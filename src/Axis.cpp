@@ -1,9 +1,9 @@
-/* Axis.cpp
+/* StepperAxis.cpp
  *
- * Axis control class implementation
+ * StepperAxis control class implementation
  */
 
-#include "Axis.h"
+#include "StepperAxis.h"
 
 // Pin definitions (from main.cpp)
 extern const int PIN_M1_NSLEEP;
@@ -13,7 +13,7 @@ extern const int PIN_M1_M0;
 extern const int PIN_M1_M1;
 extern const int PIN_M1_M2;
 
-// TODO: Make a template FastPin class. That way you can make compile-time methods of the Axis class that run exactly as fast as macros, but with better organization
+// TODO: Make a template FastPin class. That way you can make compile-time methods of the StepperAxis class that run exactly as fast as macros, but with better organization
 extern const int PIN_M1_STEP;
 extern const int PIN_M1_DIR;
 
@@ -33,31 +33,41 @@ extern const int PIN_M1_DIR;
 #define DRV_DIR_CHG_WAIT_US 5 // When changing directions or mode, we have to wait a minimum of 650ns before taking a step.
 #define DRV_MIN_PULSE_TIME_US 5 // The DRV8825 needs step pulses that are at least 1.9us long.
 
-// Constructor
-Axis::Axis(double maxVel_mm_s, double minVel_mm_s, double maxAccel_mm_s2,
-           double dispPerRev_mm, double fullStepsPerRev, uint8_t microStepMultiplier)
-  : _maxVelocity_mm_s(maxVel_mm_s),
-    _minVelocity_mm_s(minVel_mm_s),
-    _maxAcceleration_mm_s2(maxAccel_mm_s2),
-    _dispPerRev_mm_rev(dispPerRev_mm),
-    _fullStepsPerRevolution_n_rev(fullStepsPerRev),
-    _microStepMultiplier_un_n(microStepMultiplier)
-{
+// StepperAxis::StepperAxis(double maxVel_mm_s, double minVel_mm_s, double maxAccel_mm_s2,
+//            double dispPerRev_mm, double fullStepsPerRev, uint8_t microStepMultiplier)
+//   : _maxVelocity_mm_s(maxVel_mm_s),
+//     _minVelocity_mm_s(minVel_mm_s),
+//     _maxAcceleration_mm_s2(maxAccel_mm_s2),
+//     _dispPerRev_mm_rev(dispPerRev_mm),
+//     _fullStepsPerRevolution_n_rev(fullStepsPerRev),
+//     _microStepMultiplier_un_n(microStepMultiplier)
+// {
+//   updateDerivedKinematics();
+// }
+
+StepperAxis::StepperAxis(StepperAxisConfig cfg){
+  _maxVelocity_mm_s = cfg.MaxVelocity_mm_s;
+  _minVelocity_mm_s = cfg.MinVelocity_mm_s;
+  _maxAcceleration_mm_s2 = cfg.MaxAcceleration_mm_s2;
+  _dispPerRev_mm_rev = cfg.DispPerRev_mm_rev;
+  _fullStepsPerRevolution_n_rev = cfg.FullStepsPerRevolution_n_rev;
+  _microStepMultiplier_un_n = cfg.MicroStepMultiplier_un_n;
+
   updateDerivedKinematics();
 }
 
 // Setters
-void Axis::setMaxVelocity_mm_s(double vel) {
+void StepperAxis::setMaxVelocity_mm_s(double vel) {
   _maxVelocity_mm_s = vel;
   updateDerivedKinematics();
 }
 
-void Axis::setMaxAcceleration_mm_s2(double accel) {
+void StepperAxis::setMaxAcceleration_mm_s2(double accel) {
   _maxAcceleration_mm_s2 = accel;
 }
 
 // Update derived kinematic parameters
-void Axis::updateDerivedKinematics() {
+void StepperAxis::updateDerivedKinematics() {
   _stepsPerDisp_un_mm = (_fullStepsPerRevolution_n_rev * _microStepMultiplier_un_n) / _dispPerRev_mm_rev;
   _maxVelocity_un_s = _maxVelocity_mm_s * _stepsPerDisp_un_mm;
   _minVelocity_un_s = _minVelocity_mm_s * _stepsPerDisp_un_mm;
@@ -66,7 +76,7 @@ void Axis::updateDerivedKinematics() {
 }
 
 // Debug printing
-void Axis::printBuff(){
+void StepperAxis::printBuff(){
   volatile MotionSegment *seg;
 
   PSR(_currentSegmentIX);
@@ -90,7 +100,7 @@ void Axis::printBuff(){
 }
 
 // Schedule a motion segment into the buffer
-bool Axis::ScheduleMotionSegment(uint32_t steps, int32_t initialVelocity_un_s, int32_t targetVelocity_un_s, int32_t accel_un_s2, int8_t direction) {
+bool StepperAxis::ScheduleMotionSegment(uint32_t steps, int32_t initialVelocity_un_s, int32_t targetVelocity_un_s, int32_t accel_un_s2, int8_t direction) {
   if(steps == 0) return false;
 
   noInterrupts();
@@ -116,7 +126,7 @@ bool Axis::ScheduleMotionSegment(uint32_t steps, int32_t initialVelocity_un_s, i
 }
 
 // Schedule a trapezoidal move
-bool Axis::ScheduleTrapezoidalMove(double disp_mm, double velocity_mm_s, double accel_mm_s2) {
+bool StepperAxis::ScheduleTrapezoidalMove(double disp_mm, double velocity_mm_s, double accel_mm_s2) {
   if(disp_mm == 0) return false;
 
   int32_t steps = disp_mm * _stepsPerDisp_un_mm;
@@ -171,93 +181,93 @@ bool Axis::ScheduleTrapezoidalMove(double disp_mm, double velocity_mm_s, double 
 }
 
 // DRV8825 control methods
-void Axis::setDRV_Dir(bool state){
+void StepperAxis::setDRV_Dir(bool state){
   _DRV_dirPinState = state;
   if(state) SET_M1_DIR_PIN_HIGH;
   else SET_M1_DIR_PIN_LOW;
 }
 
-void Axis::setDRV_NEn(bool state){
+void StepperAxis::setDRV_NEn(bool state){
   _DRV_nEnPinState = state;
   digitalWrite(PIN_M1_NEN, state);
 }
 
-void Axis::setDRV_NSleep(bool state){
+void StepperAxis::setDRV_NSleep(bool state){
   _DRV_nSleepPinState = state;
   digitalWrite(PIN_M1_NSLEEP, state);
 }
 
-void Axis::setDRV_NReset(bool state){
+void StepperAxis::setDRV_NReset(bool state){
   _DRV_nResetPinState = state;
   digitalWrite(PIN_M1_NRESET, state);
 }
 
-void Axis::resetDriver(){
+void StepperAxis::resetDriver(){
   setDRV_NReset(LOW);
   delayMicroseconds(10);
   setDRV_NReset(HIGH);
 }
 
-void Axis::setDRV_M0(bool state){
+void StepperAxis::setDRV_M0(bool state){
   _DRV_m0PinState = state;
   digitalWrite(PIN_M1_M0, state);
 }
 
-void Axis::setDRV_M1(bool state){
+void StepperAxis::setDRV_M1(bool state){
   _DRV_m1PinState = state;
   digitalWrite(PIN_M1_M1, state);
 }
 
-void Axis::setDRV_M2(bool state){
+void StepperAxis::setDRV_M2(bool state){
   _DRV_m2PinState = state;
   digitalWrite(PIN_M1_M2, state);
 }
 
-void Axis::setMicrosteppingMode(uint8_t denominator){
+bool StepperAxis::setMicrosteppingMode(uint16_t microsteps){
   uint8_t mode = 0;
-  if(denominator == 1) mode = 0;
-  else if(denominator == 2) mode = 1;
-  else if(denominator == 4) mode = 2;
-  else if(denominator == 8) mode = 3;
-  else if(denominator == 16) mode = 4;
-  else mode = 5; // 32 or anything else
+  if(microsteps == 1) mode = 0;
+  else if(microsteps == 2) mode = 1;
+  else if(microsteps == 4) mode = 2;
+  else if(microsteps == 8) mode = 3;
+  else if(microsteps == 16) mode = 4;
+  else if(microsteps == 32) mode = 5;
+  else return false;
 
   setDRV_M0(mode & 0b001);
   setDRV_M1(mode & 0b010);
   setDRV_M2(mode & 0b100);
 
-  _microStepMultiplier_un_n = denominator;
+  _microStepMultiplier_un_n = microsteps;
 
   // Recalculate derived kinematics with new microstepping
   updateDerivedKinematics();
 }
 
-void Axis::Stop(){
-  Stopped = true;
+void StepperAxis::Stop(){
+  _stopped = true;
+  // TODO: Disable the ISR
 }
 
-void Axis::Go(){
-  Stopped = false;
+void StepperAxis::Go(){
+  _stopped = false;
+  //TODO: Enable the ISR
 }
 
-// Cancel all motion
-void Axis::STOP_ALL() {
-  // Zero out all segments in the buffer
+// Stop, the motor, cancel all motion, clear buffers, zero out current segment
+void StepperAxis::RESET() {
+  Stop();
+
   for(int i = 0; i < 128; i++) {
     MotionPlan[i].steps = 0;
     MotionPlan[i].targetVelocity_un_s = 0;
     MotionPlan[i].accel_un_s2 = 0;
   }
-
-  // Clear all scheduled segments by syncing the indices
-  _nextUnplannedSegmentIX = _currentSegmentIX;
-
-  // Set flag for ISR to zero out remaining steps in current segment
-  stopAllFlag = true;
+  _currentSegmentIX = 0;
+  _nextUnplannedSegmentIX = 0;
 }
 
 // Step journal debugging
-void Axis::printStepJournal(){
+void StepperAxis::printStepJournal(){
   for (int i=0; i< NUM_SEGS_RECORDED; i++){
     for (int j=0; j<STEPS_PER_ENTRY; j++){
       PSR(i);PSR(", ");PSR(j);PSR(", ");
@@ -271,7 +281,7 @@ void Axis::printStepJournal(){
   }
 }
 
-void Axis::clearStepJournal(){
+void StepperAxis::clearStepJournal(){
   for (int i=0; i< NUM_SEGS_RECORDED; i++){
     for (int j=0; j<STEPS_PER_ENTRY; j++){
       StepJournal[i][j].direction = 0;
@@ -287,7 +297,7 @@ void Axis::clearStepJournal(){
 }
 
 // Initialize hardware pins and configure driver
-void Axis::begin() {
+void StepperAxis::begin() {
   pinMode(PIN_M1_NSLEEP, OUTPUT);
   pinMode(PIN_M1_NEN, OUTPUT);
   pinMode(PIN_M1_NRESET, OUTPUT);
@@ -309,7 +319,7 @@ void Axis::begin() {
 }
 
 // Stepper controller ISR - the actual step generation logic
-void Axis::StepperControllerISR() {
+void StepperAxis::InterruptHandler() {
   static uint32_t stepsRemainingInSegment = 0;
   static uint8_t dirChgWait = 0;
   static double errorAccumulator_us = 0;
@@ -397,7 +407,8 @@ void Axis::StepperControllerISR() {
       return;
     }
     else { // If we have already waited OR if dirChgWait is zero, we can move on
-      SET_M1_STEP_PIN_HIGH;
+      //SET_M1_STEP_PIN_HIGH;
+      StepperDriver::StepPin::
       waitFlag = false;
       stepPhase++;
     }

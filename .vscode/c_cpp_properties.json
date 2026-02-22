@@ -1,0 +1,40 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/src",
+                "C:/Users/kaden/OneDrive/Documents/Arduino/libraries/SerialConsole/src",
+                "C:/Users/kaden/.platformio/packages/framework-arduino-sam/cores/arduino",
+                "C:/Users/kaden/.platformio/packages/framework-arduino-sam/system/libsam",
+                "C:/Users/kaden/.platformio/packages/framework-arduino-sam/system/CMSIS/CMSIS/Include",
+                "C:/Users/kaden/.platformio/packages/framework-arduino-sam/system/CMSIS/Device/ATMEL",
+                "C:/Users/kaden/.platformio/packages/framework-arduino-sam/variants/arduino_due_x",
+                "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/arm-none-eabi/include/c++/7.2.1",
+                "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/arm-none-eabi/include/c++/7.2.1/arm-none-eabi",
+                "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/lib/gcc/arm-none-eabi/7.2.1/include",
+                "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/lib/gcc/arm-none-eabi/7.2.1/include-fixed",
+                "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/arm-none-eabi/include"
+            ],
+            "defines": [
+                "PLATFORMIO=60118",
+                "__SAM3X8E__",
+                "ARDUINO_SAM_DUE",
+                "ARDUINO=10805",
+                "F_CPU=84000000L",
+                "USBCON",
+                "USB_VID=0x2341",
+                "USB_PID=0x003E",
+                "USB_PRODUCT=\"Arduino Due\"",
+                "USB_MANUFACTURER=\"Arduino\"",
+                "ARDUINO_ARCH_SAM"
+            ],
+            "compilerPath": "C:/Users/kaden/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-g++.exe",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++11",
+            "intelliSenseMode": "gcc-arm"
+        }
+    ],
+    "version": 4
+}
